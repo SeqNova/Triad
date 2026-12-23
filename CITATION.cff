@@ -1,0 +1,13 @@
+cff-version: 1.2.0
+message: "Please cite this software if you use Triad and identify the version or commit you used."
+title: "Triad: Token–residue Bilinear Attention with Dual Global Context for Drug–target Interaction Prediction"
+type: software
+authors:
+  - family-names: Xue
+    given-names: Tianxi
+    affiliation: "Institute of Microbiology, Chinese Academy of Sciences"
+keywords:
+  - drug-target interaction prediction
+  - bilinear attention
+  - protein language models
+  - reproducibility
