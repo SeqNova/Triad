@@ -4,6 +4,8 @@ from experiment import (
     PROTOCOLS,
     FEATURES,
     TrainingOutputs,
+    parse_device,
+    resolve_device,
     save_checkpoint,
     split_path,
     add_options,
@@ -115,7 +117,10 @@ def main():
     ap.add_argument("--epoch", type=int, default=150)
     ap.add_argument("--patience", type=int, default=6)
     ap.add_argument("--batch", type=int, default=64)
-    ap.add_argument("--cuda", type=int, default=0)
+    devices = ap.add_mutually_exclusive_group()
+    devices.add_argument("--device", default="auto", metavar="DEVICE",
+                         help="auto (default), cpu, cuda or cuda:N")
+    devices.add_argument("--cuda", type=int, metavar="N", help="Alias for --device cuda:N")
     ap.add_argument("--output_file", required=True)
     ap.add_argument("--lr", type=float, default=1e-4)
     ap.add_argument("--h_out", type=int, default=2)
@@ -131,10 +136,22 @@ def main():
     )
     add_options(ap)
     a = ap.parse_args()
+    request = a.device if a.cuda is None else f"cuda:{a.cuda}"
+    try:
+        a.requested_device = request if request == "auto" else parse_device(request)
+        a.device = resolve_device(a.requested_device, torch.cuda)
+    except (ValueError, argparse.ArgumentTypeError) as exc:
+        ap.error(str(exc))
+    dev = torch.device(a.device)
+    a.cuda = dev.index
+    a.torch_version = str(torch.__version__)
+    a.cuda_version = torch.version.cuda if dev.type == "cuda" else None
+    a.device_name = torch.cuda.get_device_name(dev) if dev.type == "cuda" else "CPU"
+    print(f"Device: {dev} ({a.device_name}) | torch {a.torch_version} | "
+          f"CUDA {a.cuda_version or 'unused'}", flush=True)
     check_args(ap, a)
     outputs = TrainingOutputs(ap, a)
     check_features(ap, a.dataset)
-    dev = torch.device("cuda:" + str(a.cuda) if torch.cuda.is_available() else "cpu")
     torch.manual_seed(a.seed)
     np.random.seed(a.seed)
     dt = [
@@ -177,6 +194,8 @@ def main():
             for k, v in [("tr", tr), ("va", va), ("te", te)]
         }
         model = BiModalF_BAN_Hybrid(hid=a.hid, dropout=a.dropout, h_out=a.h_out).to(dev)
+        if any(p.device != dev for p in model.parameters()):
+            raise RuntimeError(f"Model did not move to {dev}")
         opt = (
             optim.Adam(model.parameters(), lr=a.lr, weight_decay=1e-4)
             if a.opt == "adam"

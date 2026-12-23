@@ -1,0 +1,7 @@
+# Linux x86-64, CPython 3.10, NVIDIA GPU. Install in a fresh environment.
+# Select only the CUDA 12.1 build of torch from the official PyTorch wheel list.
+--find-links https://download.pytorch.org/whl/cu121/torch/
+torch==2.1.0+cu121
+numpy==1.26.4
+pandas==2.3.3
+scikit-learn==1.7.2

@@ -4,7 +4,7 @@
 
 Triad scores drug tokens against protein residues before pooling. It combines the resulting interaction features with separate global representations of the drug and the protein.
 
-[Project page](https://seqnova.github.io/) · [Model and training loop](train_ban2.py) · [Fold summaries](results/) · [Analysis code](reproduce.py)
+[Project page](https://seqnova.github.io/) · [CPU and GPU examples](#run-the-model-example) · [Training inputs](#train-with-precomputed-features) · [Model](train_ban2.py) · [Fold summaries](results/) · [Analysis code](reproduce.py)
 
 ## Recalculate the reported statistics
 
@@ -26,9 +26,13 @@ For example, open `reports/table6.csv` and compare these two rows from the DrugB
 
 The first row compares the two configurations directly. The second asks whether the gain from bilinear pooling changes with the drug representation. Only the interaction reached the 0.05 significance threshold after correction.
 
-## Check the model on a CPU
+## Run the model example
 
-This optional test uses synthetic features and labels, runs one training epoch and checks the exported predictions. It exercises the Triad implementation independently of the statistical analysis. The synthetic scores have no biological interpretation.
+Choose **one** environment below. Both run [smoke_test.py](smoke_test.py) for one epoch on a small synthetic dataset. The script creates its inputs in a temporary directory and removes them on exit. It checks the device recorded in the saved weights, verifies that those weights are finite, and recalculates AUROC and AUPRC from the exported labels and probabilities. You do not need benchmark files or pretrained encoders for this example.
+
+### CPU
+
+Run these commands from the repository root on Apple Silicon. For a CPU-only Linux environment, run `python -m pip install torch==2.1.0 --index-url https://download.pytorch.org/whl/cpu` after activation and before installing [requirements.txt](requirements.txt).
 
 ```bash
 python3.10 -m venv .venv-triad
@@ -38,7 +42,72 @@ python -m pip check
 python -B smoke_test.py
 ```
 
-On Linux with a CPU-only installation, run `python -m pip install torch==2.1.0 --index-url https://download.pytorch.org/whl/cpu` before installing the requirements. On Apple Silicon, use the commands above as written.
+The example defaults to CPU even on a GPU host. A successful run prints `Synthetic check passed on cpu.`
+
+### NVIDIA GPU on Linux
+
+Use Linux x86-64, Python 3.10 and an NVIDIA GPU with a driver compatible with CUDA 12.1. Check that `nvidia-smi` lists the GPU. Start in a fresh shell at the repository root. [requirements-cu121.txt](requirements-cu121.txt) selects [PyTorch 2.1.0 for CUDA 12.1](https://pytorch.org/get-started/previous-versions/#v210) and includes the other model dependencies.
+
+```bash
+nvidia-smi
+python3.10 -m venv .venv-cu121
+source .venv-cu121/bin/activate
+python -m pip install -r requirements-cu121.txt
+python -m pip check
+python -B smoke_test.py --device cuda:0
+```
+
+Look for `Device: cuda:0` with the GPU name, PyTorch version and CUDA build, then `Synthetic check passed on cuda:0.` An explicit CUDA request stops with an error if CUDA or the requested index is unavailable. Check the installed build and visible GPUs with the following command.
+
+```bash
+python -c "import torch; print(torch.__version__, torch.version.cuda, torch.cuda.is_available(), torch.cuda.device_count())"
+```
+
+`cuda` is shorthand for `cuda:0`. Indices refer to visible GPUs. To use the second GPU on a host with two GPUs, run `python -B smoke_test.py --device cuda:1`. If you expose just that GPU with `CUDA_VISIBLE_DEVICES=1`, use `--device cuda:0` inside the process.
+
+**Validation status.** The CPU example was tested on Apple Silicon. CUDA selection and error handling were checked without NVIDIA hardware. A run on an NVIDIA GPU remains unverified. Synthetic scores are only a software check.
+
+## Train with precomputed features
+
+The [trainer](train_ban2.py) requires your own splits and aligned feature arrays. The fold summaries in `results/` are inputs for statistical analysis only. The following layout illustrates random fold 0 for a dataset named `drugbank`.
+
+```text
+data/splits/drugbank/
+  smiles.csv
+  protein.csv
+  random/fold0/train/samples.csv
+  random/fold0/valid/samples.csv
+  random/fold0/test/samples.csv
+features/triad/drugbank/
+  drugtokens.npy
+  proteinsembeddings-base.npy
+  extraction.json                 (optional integrity metadata)
+```
+
+- Use `smiles,sequence,interactions` as the CSV header in each `samples.csv`. The first two columns are zero-based drug and protein row indices. The last is a binary label. Include both classes in the validation and test sets.
+- Store one matrix per drug in `drugtokens.npy` (tokens × 768) and one per protein in `proteinsembeddings-base.npy` (residues × 640), in the row order of `smiles.csv` and `protein.csv` respectively. Only load trusted arrays because the loader allows pickled objects for variable-length features.
+- See `fixtures()` in [smoke_test.py](smoke_test.py) for a working input example and the hash fields in `extraction.json`. Without that metadata the trainer warns that cache provenance is unverified.
+- To use other directories, set `TRIAD_DATA_ROOT` (default `data/`), `TRIAD_FEATURE_ROOT` (default `features/triad/`) or `TRIAD_OUTPUT_ROOT` (default `outputs/triad/`). The data root contains `splits/` and the feature root contains the dataset directory.
+
+With those inputs in place, run one fold on the first visible GPU.
+
+```bash
+python -B train_ban2.py --dataset drugbank --type random --fold-ids 0 \
+  --device cuda:0 --opt adam --lr 1e-4 --epoch 150 --patience 6 --batch 64 \
+  --seed 1 --output_file triad_gpu_f0 --save-best --dump-dir outputs/predictions
+```
+
+Use `--device cpu` to train on CPU. The trainer defaults to `--device auto`, which uses the first visible CUDA GPU when available and otherwise uses CPU. Its legacy `--cuda N` option now explicitly requires GPU `N`. Use only one device option.
+
+Choose `random`, `cold-protein` or `cold-drug` with `--type`. Set `--fold-ids 0,2` to run two specific folds. With no fold options or `TRIAD_FOLDS` override, the trainer runs folds 0 through 4. Use a new `--output_file` tag for each run to avoid overwriting files.
+
+The example selects the epoch with the highest validation AUROC and writes these files under the default paths. A relative `--dump-dir` is resolved from the working directory.
+
+| Output | Path |
+|---|---|
+| Metrics and run settings, including the device and software versions | `outputs/triad/drugbank/newresult/triad_gpu_f0/final/triad_gpu_f0_avg.json` |
+| Saved model weights | `outputs/triad/drugbank/newmodel/triad_gpu_f0/fold0/triad_gpu_f0.pt` |
+| Test labels and probabilities | `outputs/predictions/triad_gpu_f0_fold0.npz` |
 
 ## Report guide
 

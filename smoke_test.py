@@ -1,5 +1,6 @@
-"""Exercise one CPU training epoch and check the scores on temporary synthetic inputs."""
+"""Run one synthetic Triad epoch on CPU or a specified NVIDIA GPU."""
 
+import argparse
 import csv
 import json
 import os
@@ -11,7 +12,7 @@ import tempfile
 import numpy as np
 from sklearn.metrics import average_precision_score, roc_auc_score
 
-from experiment import file_hash
+from experiment import file_hash, parse_device
 
 
 def table(path, header, rows):
@@ -42,7 +43,7 @@ def fixtures(root):
     (cache / "extraction.json").write_text(json.dumps(meta), encoding="utf-8")
 
 
-def check(root):
+def check(root, device):
     with np.load(root / "scores" / "triad_fold0.npz", allow_pickle=False) as saved:
         labels, scores = saved["y_true"], saved["y_score"]
     np.testing.assert_array_equal(labels, [1, 0, 0, 1])
@@ -55,27 +56,51 @@ def check(root):
     fold, = data["folds"]
     if fold["fold"] != 0 or fold["best_epoch"] != 1 or not checkpoint.stat().st_size:
         raise ValueError("Expected one completed epoch and a saved checkpoint")
+    if data["run"]["device"] != device:
+        raise ValueError(f"Trainer did not report the requested device {device}")
+    # Inspect where the trainer saved each tensor. Keep the verification on CPU.
+    import torch
+    locations = set()
+
+    def on_cpu(storage, location):
+        locations.add(location)
+        return storage
+
+    weights = torch.load(checkpoint, map_location=on_cpu, weights_only=True)
+    if not weights or locations != {device}:
+        raise ValueError(f"Expected weights from {device}, got {sorted(locations)}")
+    if not all(torch.isfinite(tensor).all().item() for tensor in weights.values()):
+        raise ValueError("Non-finite checkpoint weights")
     for row in (fold, data["average"]):
         np.testing.assert_allclose(row["AUC_test"], roc_auc_score(labels, scores))
         np.testing.assert_allclose(row["AUPRC"], average_precision_score(labels, scores))
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--device", type=parse_device, default="cpu",
+                        help="cpu (default), cuda or cuda:N. An explicit GPU request must run on CUDA.")
+    device = parser.parse_args().device
     with tempfile.TemporaryDirectory(prefix="triad-smoke-") as tmp:
         root = Path(tmp)
         fixtures(root)
         env = dict(os.environ, TRIAD_DATA_ROOT=str(root / "data"),
                    TRIAD_FEATURE_ROOT=str(root / "features"), TRIAD_OUTPUT_ROOT=str(root / "out"),
-                   CUDA_VISIBLE_DEVICES="", OMP_NUM_THREADS="1", MKL_NUM_THREADS="1",
+                   OMP_NUM_THREADS="1", MKL_NUM_THREADS="1",
                    OPENBLAS_NUM_THREADS="1")
+        if device == "cpu":
+            env["CUDA_VISIBLE_DEVICES"] = ""
         script = Path(__file__).resolve().with_name("train_ban2.py")
         cmd = [sys.executable, "-B", str(script), "--dataset", "synthetic", "--type", "random",
                "--fold-ids", "0", "--epoch", "1", "--batch", "2", "--save-best",
-               "--output_file", "triad", "--dump-dir", "scores"]
-        print("Running one CPU epoch on synthetic inputs.", flush=True)
-        subprocess.run(cmd, env=env, cwd=root, check=True)
-        check(root)
-    print("Synthetic check passed. Verified the checkpoint, labels, probabilities, AUROC and AUPRC.")
+               "--output_file", "triad", "--dump-dir", "scores", "--device", device]
+        print(f"Testing one synthetic epoch on {device}.", flush=True)
+        result = subprocess.run(cmd, env=env, cwd=root)
+        if result.returncode:
+            raise SystemExit(result.returncode)
+        check(root, device)
+    print(f"Synthetic check passed on {device}. Verified the checkpoint device, weights, "
+          "labels, probabilities, AUROC and AUPRC.")
 
 
 if __name__ == "__main__":

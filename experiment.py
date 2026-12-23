@@ -16,6 +16,41 @@ PROTOCOLS = ("random", "cold-protein", "cold-drug")
 PARTS = ("train", "valid", "test")
 
 
+def parse_device(text):
+    """Normalise a CPU or CUDA request without initialising CUDA."""
+    import argparse
+
+    if text == "cpu":
+        return text
+    if text == "cuda":
+        return "cuda:0"
+    if re.fullmatch(r"cuda:(0|[1-9][0-9]{0,8})", text):
+        return text
+    raise argparse.ArgumentTypeError("Choose cpu, cuda or cuda:N with a nonnegative GPU index.")
+
+
+def resolve_device(request, cuda):
+    """Only automatic selection may choose CPU when CUDA is unavailable."""
+    if request == "cpu":
+        return "cpu"
+    available = cuda.is_available()
+    if request == "auto":
+        if not available:
+            return "cpu"
+        request = "cuda:0"
+    if not available:
+        raise ValueError(
+            f"{request} requested but CUDA is unavailable. Check the NVIDIA driver, "
+            "CUDA_VISIBLE_DEVICES and the CUDA build of PyTorch, or use --device cpu."
+        )
+    index = int(request.split(":")[1])
+    count = cuda.device_count()
+    if index >= count:
+        raise ValueError(f"{request} requested but PyTorch sees {count} CUDA device(s). "
+                         "Choose a visible index starting at zero.")
+    return request
+
+
 def file_hash(path):
     h = hashlib.sha256()
     with path.open("rb") as f:
